@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <title>Analyse Formations Protection Civile</title>
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+    <style>
+        body { font-family: sans-serif; margin: 2rem; line-height: 1.5; color: #333; }
+        .etape { background: #f9f9f9; border: 1px solid #ddd; padding: 1.5rem; border-radius: 6px; margin-bottom: 1.5rem; max-width: 700px; }
+        .etape h3 { margin-top: 0; color: #003366; }
+        label { margin-right: 1rem; font-weight: bold; }
+        input[type="date"] { padding: 5px; margin-left: 4px; border: 1px solid #ccc; border-radius: 4px; }
+        .btn-download { display: inline-block; margin-top: 1rem; padding: 10px 16px; background-color: #0055a5; color: white; text-decoration: none; border-radius: 4px; font-weight: bold; }
+        .btn-download:hover { background-color: #003d7a; }
+        .btn-disabled { background-color: #ccc; pointer-events: none; }
+        .note { font-size: 0.85rem; color: #666; margin-top: 0.5rem; }
+        table { border-collapse: collapse; margin-top: 1.5rem; width: 100%; }
+        th, td { border: 1px solid #ccc; padding: 8px 12px; text-align: left; }
+        th { background-color: #eef2f7; }
+    </style>
+</head>
+<body>
+
+    <!-- ÉTAPE 1 : Génération du lien de téléchargement -->
+    <div class="etape">
+        <h3>1. Télécharger l'export Protection Civile</h3>
+        <p>Sélectionnez la période souhaitée :</p>
+        
+        <label>Du : <input type="date" id="dateDebut"></label>
+        <label>Au : <input type="date" id="dateFin"></label>
+        <br>
+        <a id="lienTelechargement" href="#" target="_blank" rel="noopener noreferrer" class="btn-download btn-disabled">
+            Télécharger le XLS (sélectionnez les dates)
+        </a>
+        <p class="note">Note : Si vous n'êtes pas connecté au portail, vous serez redirigé vers la page de connexion</p>
+    </div>
+
+    <!-- ÉTAPE 2 : Import et traitement -->
+    <div class="etape">
+        <h3>2. Analyser le fichier téléchargé</h3>
+        <input type="file" id="inputExcel" accept=".xlsx, .xls" />
+        <div id="resultat"></div>
+    </div>
+
+    <script>
+        function formaterDateAPI(dateISO) {
+            const jours = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+            const mois = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+            
+            const [annee, moisNum, jourNum] = dateISO.split('-').map(Number);
+            const dateObj = new Date(annee, moisNum - 1, jourNum);
+            
+            const jourSemaine = jours[dateObj.getDay()];
+            const nomMois = mois[dateObj.getMonth()];
+            const jourPad = String(jourNum).padStart(2, '0');
+            
+            return jourSemaine + "+" + nomMois + "+" + jourPad + "+" + annee;
+        }
+
+        function construireUrlProtectionCivile(debutISO, finISO) {
+            const startFormatted = formaterDateAPI(debutISO);
+            const endFormatted = formaterDateAPI(finISO);
+            
+            const baseUrl = "https://admin-formations.protection-civile.org/api/v2/training_sessions/export/xls";
+            return baseUrl + "?firstDateRangeEnd=" + endFormatted + "&firstDateRangeStart=" + startFormatted + "&canceled=false&perPage=25";
+        }
+
+        const inputDebut = document.getElementById('dateDebut');
+        const inputFin = document.getElementById('dateFin');
+        const lienTelechargement = document.getElementById('lienTelechargement');
+
+        function mettreAJourLien() {
+            const debut = inputDebut.value;
+            const fin = inputFin.value;
+
+            if (debut && fin) {
+                if (debut > fin) {
+                    lienTelechargement.textContent = "Erreur : La date de début est après la date de fin";
+                    lienTelechargement.classList.add('btn-disabled');
+                    lienTelechargement.href = "#";
+                    return;
+                }
+                lienTelechargement.href = construireUrlProtectionCivile(debut, fin);
+                lienTelechargement.textContent = "Télécharger l'export (" + debut + " au " + fin + ")";
+                lienTelechargement.classList.remove('btn-disabled');
+            }
+        }
+
+        inputDebut.addEventListener('change', mettreAJourLien);
+        inputFin.addEventListener('change', mettreAJourLien);
+
+        document.getElementById('inputExcel').addEventListener('change', function(event) {
+            const fichier = event.target.files[0];
+            if (!fichier) return;
+
+            const lecteur = new FileReader();
+
+            lecteur.onload = function(e) {
+                const data = new Uint8Array(e.target.result);
+                const workbook = XLSX.read(data, { type: 'array' });
+                const premiereFeuille = workbook.Sheets[workbook.SheetNames[0]];
+                const lignes = XLSX.utils.sheet_to_json(premiereFeuille);
+
+                const groupe = lignes.reduce((acc, ligne) => {
+                    const formation = ligne.Formation || "Non renseigné";
+                    const v = Number(ligne.V) || 0;
+                    const pt = Number(ligne.PT) || 0;
+
+                    if (!acc[formation]) {
+                        acc[formation] = { Formation: formation, count:0, V: 0, PT: 0 };
+                    }
+
+                    acc[formation].count ++;
+                    acc[formation].V += v;
+                    acc[formation].PT += pt;
+
+                    return acc;
+                }, {});
+
+                const tableauFinal = Object.values(groupe).map(item => {
+                    const ratio = item.PT !== 0 ? ((item.V / item.PT) * 100).toFixed(2) + ' %' : 'N/A';
+                    return {
+                        Formation: item.Formation,
+                        Count: item.count,
+                        Total_V: item.V,
+                        Total_PT: item.PT,
+                        Ratio_V_PT: ratio
+                    };
+                });
+
+                afficherTableauHTML(tableauFinal);
+            };
+
+            lecteur.readAsArrayBuffer(fichier);
+        });
+
+        function afficherTableauHTML(donnees) {
+            if (donnees.length === 0) {
+                document.getElementById('resultat').innerHTML = "<p>Aucune donnée trouvée.</p>";
+                return;
+            }
+
+            let html = `<table>
+                <thead>
+                    <tr>
+                        <th>Formation</th>
+                        <th>Nombre de sessions</th>
+                        <th>Candidats validés</th>
+                        <th>Candidats présents</th>
+                        <th>Taux de réussite</th>
+                    </tr>
+                </thead>
+                <tbody>`;
+
+            donnees.forEach(row => {
+                html += `<tr>
+                    <td>${row.Formation}</td>
+                    <td>${row.Count}</td>
+                    <td>${row.Total_V}</td>
+                    <td>${row.Total_PT}</td>
+                    <td><strong>${row.Ratio_V_PT}</strong></td>
+                </tr>`;
+            });
+
+            html += `</tbody></table>`;
+            document.getElementById('resultat').innerHTML = html;
+        }
+    </script>
+</body>
+</html>
